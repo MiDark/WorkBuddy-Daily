@@ -16,7 +16,7 @@
    🎮 8 项互动玩法   抽奖、盲盒、Buddy、派猫猫旅行、连签兑换、补签卡、礼包补偿、徽章
    💰 三类查询       积分套餐（剩余/总量/已用）、用量统计、成长数据（等级/连签/能量）
    🎁 自动领奖       按进度扫描全部已达标任务；桌面/小程序分别补领
-   📢 多渠道推送     PushPlus / Bark / WxPusher / Server酱 / 企业微信 / 钉钉 / 青龙默认通知，配了哪个推哪个
+   📢 多渠道推送     PushPlus / Bark / WxPusher / Server酱 / 企业微信 / 钉钉 / 飞书 / 青龙默认通知，配了哪个推哪个
                      青龙环境会自动读面板 token，直接用面板里配好的通知渠道
    🧩 幂等安全       重复运行只补缺口，不会重复领取或重复操作
    🔄 API 重试       网络/5xx 自动指数退避重试，写动作间隔可调（--gap）
@@ -72,6 +72,8 @@
    WECOM_WEBHOOK             【可选】企业微信群机器人（完整 URL 或仅 key）
    DINGTALK_WEBHOOK          【可选】钉钉群机器人 webhook（安全设置：自定义关键词或加签）
    DINGTALK_SECRET           【可选】钉钉加签密钥（机器人选「加签」时必填）
+   FEISHU_WEBHOOK            【可选】飞书自定义机器人 webhook（完整 URL 或仅末尾 hook key）
+   FEISHU_SECRET             【可选】飞书加签密钥（机器人安全设置选「签名校验」时必填）
    QL_CLIENT_ID/SECRET       【可选】青龙默认通知（2.18+ 必填这组）：面板「应用授权」
                              新建应用并勾选 system 权限，把 client_id / client_secret 填进来
    QL_URL / QL_DIR / QL_TOKEN
@@ -7028,6 +7030,48 @@ def _dingtalk_notify(title, content):
     return False
 
 
+def _feishu_notify(title, content):
+    """飞书自定义机器人推送；未配置 FEISHU_WEBHOOK 则跳过。
+
+    FEISHU_WEBHOOK 支持两种形态：
+      · 完整 webhook URL：https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxx
+      · 仅末尾 hook key：xxxxxxxx（自动补全 URL）
+    安全设置选「签名校验」时另配 FEISHU_SECRET：签名算法为
+    HMAC-SHA256(key=timestamp + "\\n" + secret, msg=空串) → Base64，
+    与钉钉的「secret 作密钥」不同，切勿混用。
+    飞书请求体上限 20 KB，超长按字节截断。
+    """
+    raw = os.environ.get("FEISHU_WEBHOOK", "").strip()
+    if not raw:
+        return False
+    if raw.startswith("http"):
+        url = raw
+    else:
+        url = "https://open.feishu.cn/open-apis/bot/v2/hook/" + raw.strip("/")
+    msg = "%s\n%s" % (title, content)
+    if len(msg.encode("utf-8")) > 18000:
+        msg = msg.encode("utf-8")[:17800].decode("utf-8", "ignore") + "\n...(内容过长已截断)"
+    payload = {"msg_type": "text", "content": {"text": msg}}
+    secret = os.environ.get("FEISHU_SECRET", "").strip()
+    if secret:
+        ts = str(int(time.time()))
+        sign = base64.b64encode(hmac.new(("%s\n%s" % (ts, secret)).encode("utf-8"),
+                                         b"", hashlib.sha256).digest()).decode("utf-8")
+        payload["timestamp"] = ts
+        payload["sign"] = sign
+    try:
+        s = requests.Session(); s.trust_env = False
+        r = s.post(url, json=payload, timeout=20, verify=False)
+        d = r.json()
+        if d.get("code") == 0:
+            print("📢 飞书推送成功")
+            return True
+        print("📢 飞书推送失败: %s" % str(d.get("msg", ""))[:80])
+    except Exception as e:
+        print("📢 飞书异常: %s" % str(e)[:80])
+    return False
+
+
 def _serverchan_notify(title, content):
     """Server酱 推送（微信）；未配置 SERVERCHAN_SENDKEY 则跳过。
 
@@ -7150,7 +7194,7 @@ def _ql_notify(title, content):
 
 
 def send_notify_all(title, content):
-    """推送到所有已配置的渠道：PushPlus / Bark / WxPusher / Server酱 / 企业微信 / 钉钉 / 青龙默认通知。
+    """推送到所有已配置的渠道：PushPlus / Bark / WxPusher / Server酱 / 企业微信 / 钉钉 / 飞书 / 青龙默认通知。
 
     配了哪个推哪个，都没配就只打印一行说明（不影响签到流程）。
     """
@@ -7160,10 +7204,11 @@ def send_notify_all(title, content):
                _serverchan_notify(title, content),  # Server酱 (微信)
                _wecom_notify(title, content),      # 企业微信
                _dingtalk_notify(title, content),   # 钉钉
+               _feishu_notify(title, content),     # 飞书
                _ql_notify(title, content)]         # 青龙面板默认通知
     if not any(results):
         print("ℹ️ 未配置推送渠道（PUSHPLUS_TOKEN / BARK_URL / WXPUSHER_APP_TOKEN+WXPUSHER_UID / "
-              "SERVERCHAN_SENDKEY / WECOM_WEBHOOK / DINGTALK_WEBHOOK / "
+              "SERVERCHAN_SENDKEY / WECOM_WEBHOOK / DINGTALK_WEBHOOK / FEISHU_WEBHOOK / "
               "青龙应用授权 QL_CLIENT_ID+QL_CLIENT_SECRET 任选其一）")
     return any(results)
 

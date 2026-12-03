@@ -36,6 +36,8 @@ WorkBuddy AI（国际版）每日活跃与等级任务 - 青龙脚本
   WORKBUDDY_INTL_MODELS  可选，保活模型链，逗号分隔；默认官方免费的四个
   QYWX_TOKEN             企业微信机器人（也兼容 WECHAT_WEBHOOK）
   PLUSPLUS_TOKEN         PushPlus（兼容 PUSHPLUS_TOKEN 别名）
+  FEISHU_WEBHOOK         飞书自定义机器人（完整 URL 或末尾 hook key）
+  FEISHU_SECRET          飞书加签密钥（机器人选「签名校验」时必填）
   NO_NOTIFY              设 1 关闭推送
 
 用法：
@@ -50,6 +52,7 @@ WorkBuddy AI（国际版）每日活跃与等级任务 - 青龙脚本
 import base64
 import errno
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -2080,8 +2083,35 @@ def parse_accounts(raw):
     return accounts
 
 
+def _feishu_notify(raw, title):
+    """飞书自定义机器人推送；未配置 FEISHU_WEBHOOK 则跳过。加签算法与主脚本一致。"""
+    webhook = os.getenv("FEISHU_WEBHOOK", "").strip()
+    if not webhook:
+        return
+    url = webhook if webhook.startswith("http") else (
+        "https://open.feishu.cn/open-apis/bot/v2/hook/" + webhook.strip("/"))
+    payload = {"msg_type": "text", "content": {"text": title + "\n" + raw}}
+    secret = os.getenv("FEISHU_SECRET", "").strip()
+    if secret:
+        ts = str(int(time.time()))
+        sign = base64.b64encode(hmac.new(("%s\n%s" % (ts, secret)).encode("utf-8"),
+                                         b"", hashlib.sha256).digest()).decode("utf-8")
+        payload["timestamp"] = ts
+        payload["sign"] = sign
+    try:
+        response = requests.post(url, json=payload, timeout=15)
+        result = response.json()
+        if result.get("code") == 0:
+            log("✅ 飞书推送成功")
+        else:
+            log("⚠️ 飞书推送失败: %s" % result.get("msg", ""))
+    except Exception as error:
+        log("⚠️ 飞书推送失败: %s" % error)
+
+
 def notify(text, title="WorkBuddy AI 每日活跃与等级任务"):
     raw = text.encode("utf-8")[:1800].decode("utf-8", "ignore")
+    _feishu_notify(raw, title)
     key = os.getenv("QYWX_TOKEN", "").strip() or os.getenv("WECHAT_WEBHOOK", "").strip()
     if key:
         key = key.split("key=")[-1]
